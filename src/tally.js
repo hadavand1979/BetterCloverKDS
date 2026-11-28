@@ -254,23 +254,38 @@ function orderRevision(order) {
     .join('|');
 }
 
+function eventKind(type) {
+  const name = String(type || '').toLowerCase().split('.').pop();
+  if (name === 'ready') return 'ready';
+  if (name === 'requested') return 'requested';
+  if (name === 'completed' || name === 'complete' || name === 'bumped' || name === 'fulfilled' || name === 'order_completed') return 'completed';
+  return '';
+}
+
+function fulfillmentCompletedAt(event) {
+  if (!event || eventKind(event.type) !== 'completed') return 0;
+  return Number(event.createdTime || event.clientCreatedTime || 0);
+}
+
 function kitchenStatus(events) {
   const latest = new Map();
+  const completedAt = {};
   (events || []).forEach((event) => {
     const orderId = String(event.orderId || '');
     const lineId = String(event.lineItemId || '');
-    const type = String(event.type || '').toLowerCase();
-    const ready = type.endsWith('.ready') || type === 'ready';
-    const requested = type.endsWith('.requested') || type === 'requested';
-    if (!orderId || !lineId || (!ready && !requested)) return;
+    const kind = eventKind(event.type);
     const at = Number(event.createdTime || event.clientCreatedTime || 0);
+    const sequence = Number(event.clientCreatedTime) || at;
+    if (orderId && kind === 'completed' && at >= (completedAt[orderId] || 0)) completedAt[orderId] = at;
+    if (!orderId || !lineId || (kind !== 'ready' && kind !== 'requested')) return;
     const key = `${orderId}:${lineId}`;
-    const prev = latest.get(key) || { at: 0, status: '', requestedAt: 0 };
+    const prev = latest.get(key) || { at: 0, status: '', requestedAt: 0, sequence: 0 };
     const next = { ...prev };
-    if (requested && at) next.requestedAt = next.requestedAt ? Math.min(next.requestedAt, at) : at;
-    if (!prev.at || at >= prev.at) {
-      next.at = at;
-      next.status = ready ? 'ready' : 'requested';
+    if (kind === 'requested' && at) next.requestedAt = next.requestedAt ? Math.min(next.requestedAt, at) : at;
+    if (!prev.sequence || sequence > prev.sequence || (sequence === prev.sequence && kind === 'ready')) {
+      next.sequence = sequence;
+      next.at = at || sequence;
+      next.status = kind === 'ready' ? 'ready' : 'requested';
     }
     latest.set(key, next);
   });
@@ -282,7 +297,7 @@ function kitchenStatus(events) {
     if (!byOrder[orderId]) byOrder[orderId] = {};
     byOrder[orderId][lineId] = { status: value.status, at: value.at, requestedAt: value.requestedAt || 0 };
   });
-  return byOrder;
+  return { byOrder, completedAt };
 }
 
 function statusName(entry) {
@@ -290,13 +305,24 @@ function statusName(entry) {
   return typeof entry === 'string' ? entry : entry.status;
 }
 
+function wholeTicketDone(order, settings = {}) {
+  const completedAt = Number(order.kdsCompletedAt) || 0;
+  if (!completedAt) return false;
+  const lines = visibleLines(order, settings).filter((line) => line.id);
+  if (!lines.length) return false;
+  const latestSend = lines.reduce((max, line) => Math.max(max, lineKitchenTime(line, order)), 0);
+  return completedAt + 1500 >= latestSend;
+}
+
 function stationDone(order, settings = {}) {
+  if (wholeTicketDone(order, settings)) return true;
   const status = order.kdsStatus || {};
   const tracked = visibleLines(order, settings).filter((line) => line.id && statusName(status[line.id]));
   return tracked.length > 0 && tracked.every((line) => statusName(status[line.id]) === 'ready');
 }
 
 function readyAt(order, settings = {}) {
+  if (wholeTicketDone(order, settings)) return Number(order.kdsCompletedAt) || 0;
   const status = order.kdsStatus || {};
   const tracked = visibleLines(order, settings).filter((line) => line.id && statusName(status[line.id]));
   if (!tracked.length || tracked.some((line) => statusName(status[line.id]) !== 'ready')) return 0;
@@ -332,9 +358,17 @@ function freezeClosedTimes(orders, bumps, settings = {}, now = Date.now()) {
 }
 
 function applyKitchenStatus(orders, events, settings = {}) {
-  const byOrder = Array.isArray(events) ? kitchenStatus(events) : null;
+  const parsed = Array.isArray(events) ? kitchenStatus(events) : null;
+  const byOrder = parsed && parsed.byOrder;
+  const completedAt = parsed && parsed.completedAt || {};
   return (orders || []).map((order) => {
-    const next = { ...order, kdsStatus: byOrder ? (byOrder[order.id] || {}) : (order.kdsStatus || {}) };
+    const fromEvents = Number(completedAt[order.id]) || 0;
+    const fromOrder = fulfillmentCompletedAt(order.fulfillmentEvent);
+    const next = {
+      ...order,
+      kdsStatus: byOrder ? (byOrder[order.id] || {}) : (order.kdsStatus || {}),
+      kdsCompletedAt: Math.max(fromEvents, fromOrder),
+    };
     next.kitchenDone = stationDone(next, settings);
     return next;
   });
@@ -378,8 +412,24 @@ function withDone(ticket, order, mark, settings = {}) {
   const status = order.kdsStatus || {};
   const lines = (ticket.lines || []).map((line) => {
     const id = String(line.id || '');
-    const ready = statusName(status[id]) === 'ready';
-    return { ...line, done: Boolean(id && (local[id] || ready)) };
+    const entry = status[id];
+    const ready = statusName(entry) === 'ready';
+    const markedAt = Number(local[id]) || 0;
+    const readyAt = ready ? Number(entry && entry.at) || 0 : 0;
+    return {
+      ...line,
+      done: Boolean(id && (local[id] || ready)),
+      doneAt: markedAt || readyAt,
+    };
+  });
+  const firstAt = lines.reduce((min, line) => {
+    const at = line.done && Number(line.doneAt) || 0;
+    if (!at) return min;
+    return min && min < at ? min : at;
+  }, 0);
+  lines.forEach((line) => {
+    const at = line.done && Number(line.doneAt) || 0;
+    line.doneGap = at && firstAt && at > firstAt ? at - firstAt : 0;
   });
   return {
     ...ticket,

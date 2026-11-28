@@ -19,6 +19,14 @@ function formatAge(ms) {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+function completionColor(gapMs, warningMinutes, lateMinutes) {
+  const warn = Number(warningMinutes) * 60000;
+  const late = Number(lateMinutes) * 60000;
+  if (late > 0 && gapMs >= late) return colors.red;
+  if (warn > 0 && gapMs >= warn) return typeColors.warn;
+  return colors.muted;
+}
+
 function headerColor(ticket, ageMs, warningMinutes, lateMinutes, archive) {
   if (ticket.held) return typeColors.held;
   if (archive) return typeColors[ticket.serviceTone] || typeColors.here;
@@ -85,11 +93,18 @@ export function Ticket({ ticket, now, warningMinutes, lateMinutes, large, pinned
         </View>
       </View>
 
-      <Body style={styles.body} contentContainerStyle={pinned ? styles.bodyContent : undefined} nestedScrollEnabled>
+      <Body style={[styles.body, pinned && styles.bodyScroll]} contentContainerStyle={pinned ? styles.bodyContent : undefined} nestedScrollEnabled>
         {ticket.note ? <Text style={styles.note}>{ticket.note}</Text> : null}
-        {(ticket.lines || []).map((line, index) => {
+        {(ticket.lines || [])
+          .map((line, index) => ({ line, index }))
+          .sort((a, b) => Number(Boolean(a.line.done)) - Number(Boolean(b.line.done)) || a.index - b.index)
+          .map(({ line, index }) => {
           const mods = lineModifiers(line);
           const done = Boolean(line.done);
+          const gap = done ? Number(line.doneGap) || 0 : 0;
+          const pace = gap > 0 ? completionColor(gap, warningMinutes, lateMinutes) : colors.muted;
+          const completed = line.doneAt ? formatReceived(line.doneAt) : '';
+          const gapLabel = gap > 0 ? `+${formatAge(gap)}` : '';
           return (
             <Pressable
               key={line.id || `${line.name}-${index}`}
@@ -98,22 +113,32 @@ export function Ticket({ ticket, now, warningMinutes, lateMinutes, large, pinned
               onPress={() => onToggleLine && onToggleLine(ticket, line)}
               accessibilityRole={onToggleLine ? 'checkbox' : undefined}
               accessibilityState={onToggleLine ? { checked: done } : undefined}
-              accessibilityLabel={done ? `Mark ${line.name} not done` : `Mark ${line.name} done`}
+              accessibilityLabel={done ? `Mark ${line.name} not done${completed ? `, completed ${completed}` : ''}${gapLabel ? `, ${gapLabel} after the first` : ''}` : `Mark ${line.name} done`}
               testID={line.id ? `line-${line.id}` : undefined}
             >
               <View style={styles.groupRow}>
-                <Text style={[styles.qty, large && styles.qtyLarge, done && styles.doneText]}>{formatCount(line.qty || 1)}</Text>
+                <Text style={[styles.qty, large && !done && styles.qtyLarge, done && styles.doneText]}>{formatCount(line.qty || 1)}</Text>
                 <View style={styles.groupCopy}>
-                  <Text style={[styles.item, large && styles.itemLarge, done && styles.doneText]}>{line.name}</Text>
-                  {line.unit ? <Text style={[styles.unit, done && styles.doneText]}>{line.unit}</Text> : null}
-                  {line.note ? <Text style={[styles.itemNote, done && styles.doneText]}>{line.note}</Text> : null}
+                  <Text style={[styles.item, large && !done && styles.itemLarge, done && styles.doneName, done && styles.doneText]} numberOfLines={done ? 1 : undefined}>{line.name}</Text>
+                  {!done && line.unit ? <Text style={styles.unit}>{line.unit}</Text> : null}
+                  {!done && line.note ? <Text style={styles.itemNote}>{line.note}</Text> : null}
                 </View>
-                {done ? <Text style={styles.doneMark}>✓</Text> : null}
+                {done ? (
+                  <View style={styles.doneSide}>
+                    {completed ? (
+                      <View style={styles.doneTimes}>
+                        <Text style={[styles.doneTime, { color: pace }]}>{completed}</Text>
+                        {gapLabel ? <Text style={[styles.doneGap, { color: pace }]}>{gapLabel}</Text> : null}
+                      </View>
+                    ) : null}
+                    <Text style={styles.doneMark}>✓</Text>
+                  </View>
+                ) : null}
               </View>
-              {mods.map((mod) => (
+              {done ? null : mods.map((mod) => (
                 <Text
                   key={mod.name}
-                  style={[styles.mod, mod.instruction && styles.modInstruction, large && styles.modLarge, done && styles.doneText]}
+                  style={[styles.mod, mod.instruction && styles.modInstruction, large && styles.modLarge]}
                 >
                   {mod.name}
                 </Text>
@@ -254,6 +279,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   body: { flex: 1 },
+  bodyScroll: { minHeight: 0 },
   bodyContent: { paddingBottom: 8 },
   note: {
     marginHorizontal: 16,
@@ -283,7 +309,12 @@ const styles = StyleSheet.create({
   unit: { color: colors.muted, fontSize: 15, marginTop: 2 },
   itemNote: { color: colors.muted, fontStyle: 'italic', fontSize: 15, marginTop: 2 },
   doneText: { color: '#8d867b', textDecorationLine: 'line-through' },
-  doneMark: { color: colors.green, fontSize: 22, fontWeight: '800', marginLeft: 8 },
+  doneName: { fontSize: 16, fontWeight: '700' },
+  doneSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 8 },
+  doneTimes: { alignItems: 'flex-end' },
+  doneTime: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  doneGap: { fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  doneMark: { color: colors.green, fontSize: 22, fontWeight: '800' },
   mod: {
     marginLeft: 46,
     marginTop: 2,

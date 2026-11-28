@@ -194,7 +194,11 @@ export function useKitchen(settings) {
   }, [orders, bumps, loading, settings]);
 
   async function bump(ticket) {
-    const revision = orderRevision(ticket);
+    // Compare against the whole Clover order, not the station-filtered ticket.
+    // reconcileBumps checks the full order on every refresh, so a revision taken
+    // from a filtered ticket never matches and the bump is undone within seconds.
+    const order = ordersRef.current.find((item) => item.id === ticket.id);
+    const revision = orderRevision(order || ticket);
     if (settings.mode === 'server') {
       await postTicket(settings, ticket.id, 'bump', { revision });
       await refresh();

@@ -228,7 +228,10 @@ test('marking one item done leaves the ticket open and crosses that item off', (
   const marked = boardTickets([order], { table: { done: { wings: 5_000 } } }, {});
   assert.equal(marked.active.length, 1);
   assert.equal(marked.active[0].lines.find((line) => line.id === 'wings').done, true);
+  assert.equal(marked.active[0].lines.find((line) => line.id === 'wings').doneAt, 5_000);
   assert.equal(marked.active[0].lines.find((line) => line.id === 'steak').done, false);
+  assert.equal(marked.active[0].lines.find((line) => line.id === 'steak').doneAt, 0);
+  assert.equal(marked.active[0].lines.find((line) => line.id === 'wings').doneGap, 0);
   assert.deepEqual(marked.active[0].tally.map((row) => row.name), ['Sirloin']);
   assert.deepEqual(
     tallyLines([
@@ -242,6 +245,34 @@ test('marking one item done leaves the ticket open and crosses that item off', (
     { table: { status: 'bumped', at: 9, revision: 'old', done: { wings: 5_000, steak: 6_000 } } },
   );
   assert.deepEqual(changed.bumps.table, { done: { steak: 6_000 } });
+});
+
+test('later finished items show the gap from the first one', () => {
+  const order = {
+    id: 'table',
+    state: 'open',
+    title: '201',
+    createdTime: 1_000,
+    lines: [
+      { id: 'wings', name: 'Wings', qty: 1, modifiers: [] },
+      { id: 'steak', name: 'Sirloin', qty: 1, modifiers: [] },
+      { id: 'fries', name: 'Fries', qty: 1, modifiers: [] },
+    ],
+  };
+  const first = 5_000;
+  const marked = boardTickets([order], {
+    table: {
+      done: {
+        steak: first,
+        wings: first + 4 * 60_000,
+        fries: first + 11 * 60_000,
+      },
+    },
+  }, {});
+  const lines = marked.active[0].lines;
+  assert.equal(lines.find((line) => line.id === 'steak').doneGap, 0);
+  assert.equal(lines.find((line) => line.id === 'wings').doneGap, 4 * 60_000);
+  assert.equal(lines.find((line) => line.id === 'fries').doneGap, 11 * 60_000);
 });
 
 test('a bumped ticket stays completed until its items change', () => {
@@ -284,6 +315,68 @@ test('a ticket leaves the open board once every kitchen item is ready', () => {
   assert.equal(done.closed[0].kitchenDone, true);
   const recalled = boardTickets(applyKitchenStatus([order], doneEvents), { k: { status: 'reopened', at: 4 } }, {});
   assert.deepEqual(recalled.active.map((ticket) => ticket.id), ['k']);
+});
+
+test('bumping the whole ticket clears items that were not marked ready', () => {
+  const order = {
+    id: 'table',
+    state: 'open',
+    title: '403 - Main Dining Room',
+    createdTime: 1_000,
+    fulfillmentEvent: { type: 'com.clover.kds.COMPLETED', createdTime: 9_000 },
+    lines: [
+      { id: 'cheese', name: 'Hot Pepper Cheese Balls', qty: 1, modifiers: [], createdTime: 2_000 },
+      { id: 'nachos', name: 'Nachos Supreme', qty: 1, modifiers: [], createdTime: 2_000 },
+    ],
+  };
+  const events = [
+    { orderId: 'table', lineItemId: 'cheese', type: 'com.clover.kds.REQUESTED', createdTime: 2_000 },
+    { orderId: 'table', lineItemId: 'nachos', type: 'com.clover.kds.REQUESTED', createdTime: 2_000 },
+    { orderId: 'table', lineItemId: 'cheese', type: 'com.clover.kds.READY', createdTime: 5_000 },
+    { orderId: 'table', type: 'com.clover.kds.COMPLETED', createdTime: 9_000 },
+  ];
+  const bumped = boardTickets(applyKitchenStatus([order], events), {}, {});
+  assert.equal(bumped.active.length, 0);
+  assert.equal(bumped.closed[0].kitchenDone, true);
+  assert.equal(bumped.closed[0].closedAt, 9_000);
+
+  const refired = {
+    ...order,
+    lines: order.lines.concat({ id: 'pickle', name: 'Pickle Nickel', qty: 1, modifiers: [], createdTime: 12_000 }),
+  };
+  const back = boardTickets(applyKitchenStatus([refired], events), {}, {});
+  assert.deepEqual(back.active.map((ticket) => ticket.id), ['table']);
+});
+
+test('a ready mark saved in the same batch is not replaced by the send', () => {
+  const order = {
+    id: 'table',
+    state: 'open',
+    title: '403 - Main Dining Room',
+    createdTime: 1_000,
+    lines: [
+      { id: 'cheese', name: 'Hot Pepper Cheese Balls', qty: 1, modifiers: [], createdTime: 5_000 },
+      { id: 'nachos', name: 'Nachos Supreme', qty: 1, modifiers: [], createdTime: 5_000 },
+      { id: 'pickle', name: 'Pickle Nickel', qty: 1, modifiers: [], createdTime: 5_000 },
+    ],
+  };
+  const sent = 8_000;
+  const events = ['cheese', 'nachos', 'pickle'].flatMap((id) => [
+    { orderId: 'table', lineItemId: id, type: 'com.clover.kds.READY', createdTime: sent, clientCreatedTime: 4_000 },
+    { orderId: 'table', lineItemId: id, type: 'com.clover.kds.REQUESTED', createdTime: sent, clientCreatedTime: 2_000 },
+  ]);
+  const bumped = boardTickets(applyKitchenStatus([order], events), {}, {});
+  assert.equal(bumped.active.length, 0);
+  assert.equal(bumped.closed[0].kitchenDone, true);
+  const refired = events.concat({
+    orderId: 'table',
+    lineItemId: 'pickle',
+    type: 'com.clover.kds.REQUESTED',
+    createdTime: 9_000,
+    clientCreatedTime: 9_000,
+  });
+  const back = boardTickets(applyKitchenStatus([order], refired), {}, {});
+  assert.deepEqual(back.active.map((ticket) => ticket.title), ['403 - Main Dining Room']);
 });
 
 test('drinks still requested on the check do not keep a finished station ticket open', () => {
@@ -422,4 +515,20 @@ test('a new open ticket chimes once, and another station stays quiet', () => {
   assert.deepEqual(arrivedTicketIds(closed, [locked], {}, {}, false), []);
   assert.deepEqual(arrivedTicketIds(closed, [locked], { c: { status: 'reopened', at: 5 } }, {}, true), []);
   assert.deepEqual(arrivedTicketIds(seen, [burger], { b: { status: 'bumped', at: 9 } }, {}, true), []);
+});
+
+test('a bump on a station-filtered screen stays bumped on the next refresh', () => {
+  const order = {
+    id: 'o1', title: 'Table 4', state: 'open', createdTime: 1_700_000_000_000,
+    lines: [
+      { id: 'a', name: 'Nachos Supreme', qty: 1, modifiers: [{ name: 'Lettuce', labels: [] }], labels: ['Kitchen'] },
+      { id: 'b', name: 'Bud Light', qty: 2, modifiers: [], labels: ['Bar'] },
+    ],
+  };
+  const settings = { printerLabels: ['Kitchen'] };
+  const ticket = boardTickets([order], {}, settings).active[0];
+  assert.notEqual(orderRevision(ticket), orderRevision(order));
+  const bumps = { o1: { status: 'bumped', at: 1, revision: orderRevision(order), closedAt: 1 } };
+  assert.equal(reconcileBumps([order], bumps).bumps.o1.status, 'bumped');
+  assert.equal(boardTickets([order], bumps, settings).active.length, 0);
 });

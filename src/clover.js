@@ -101,6 +101,16 @@ function normalizeOrder(order) {
     paymentState: String(order.paymentState || '').toUpperCase(),
     state,
     lines,
+    fulfillmentEvent: fulfillmentEvent(order.orderFulfillmentEvent),
+  };
+}
+
+function fulfillmentEvent(event) {
+  if (!event || !event.type) return null;
+  return {
+    type: String(event.type),
+    createdTime: Number(event.createdTime || 0),
+    clientCreatedTime: Number(event.clientCreatedTime || 0),
   };
 }
 
@@ -195,8 +205,8 @@ async function fetchOrderPage({ apiBase, merchantId, token, since, offset, expan
 
 async function fetchOrders({ apiBase, merchantId, token, lookbackHours }) {
   const since = Date.now() - Number(lookbackHours || 18) * 60 * 60 * 1000;
-  const plain = 'lineItems.modifications,orderType,employee,customers';
-  const withTags = 'lineItems.modifications,lineItems.item.tags,orderType,employee,customers';
+  const plain = 'lineItems.modifications,orderType,employee,customers,orderFulfillmentEvent';
+  const withTags = 'lineItems.modifications,lineItems.item.tags,orderType,employee,customers,orderFulfillmentEvent';
   let expand = withTags;
   const orders = [];
   let offset = 0;
