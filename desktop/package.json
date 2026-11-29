@@ -24,6 +24,10 @@
       {
         "from": "../dist",
         "to": "dist"
+      },
+      {
+        "from": "../assets/chime.wav",
+        "to": "chime.wav"
       }
     ],
     "mac": {

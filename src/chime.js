@@ -1,9 +1,36 @@
-const { Platform } = require('react-native');
+const { AppState, Platform } = require('react-native');
+
+const TICKET_CHANNEL = 'new-tickets';
+const CHIME_SOUND = 'chime.wav';
 
 let audioContext = null;
+let htmlAudio = null;
 let nativePlayer = null;
 let nativeLoading = null;
+let alertsReady = null;
 let listening = false;
+let chimeAsset = null;
+
+try {
+  chimeAsset = require('../assets/chime.wav');
+} catch (error) {
+  chimeAsset = null;
+}
+
+function electronBridge() {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.betterCloverKds;
+  if (!bridge || bridge.shell !== 'electron') return null;
+  return bridge;
+}
+
+function assetUrl(asset) {
+  if (!asset) return '';
+  if (typeof asset === 'string') return asset;
+  if (typeof asset.uri === 'string') return asset.uri;
+  if (typeof asset.default === 'string') return asset.default;
+  return '';
+}
 
 function webContext() {
   if (typeof window === 'undefined') return null;
@@ -27,7 +54,7 @@ function tone(ctx, when, frequency, duration) {
   osc.stop(when + duration + 0.02);
 }
 
-function playWebChime() {
+function playWebTone() {
   const ctx = webContext();
   if (!ctx) return;
   const start = () => {
@@ -35,13 +62,60 @@ function playWebChime() {
     tone(ctx, now, 523.25, 0.12);
     tone(ctx, now + 0.13, 659.25, 0.22);
   };
-  if (ctx.state === 'suspended') {
-    const pending = ctx.resume();
-    if (pending && typeof pending.then === 'function') pending.then(start).catch(() => {});
-    else start();
+  if (ctx.state === 'running') {
+    start();
     return;
   }
-  start();
+  const pending = ctx.resume();
+  if (pending && typeof pending.then === 'function') pending.then(start).catch(() => {});
+  else start();
+}
+
+function htmlChime() {
+  if (typeof Audio === 'undefined') return null;
+  const url = assetUrl(chimeAsset);
+  if (!url) return null;
+  if (!htmlAudio) {
+    htmlAudio = new Audio(url);
+    htmlAudio.preload = 'auto';
+  }
+  return htmlAudio;
+}
+
+function playHtmlChime() {
+  const audio = htmlChime();
+  if (!audio) return false;
+  try {
+    audio.currentTime = 0;
+  } catch (error) {
+    // The file can still play from the start when it has not finished loading.
+  }
+  const pending = audio.play();
+  if (pending && typeof pending.catch === 'function') {
+    pending.catch(() => playWebTone());
+  }
+  return true;
+}
+
+function pageIsBackground() {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden) return true;
+  return typeof document.hasFocus === 'function' && !document.hasFocus();
+}
+
+function notifyWeb(titles) {
+  if (typeof Notification === 'undefined' || !pageIsBackground()) return;
+  const list = titles || [];
+  const show = () => {
+    const note = new Notification(list.length > 1 ? `${list.length} new tickets` : 'New ticket', {
+      body: list.slice(0, 4).join('\n') || 'A new ticket is on the board.',
+    });
+    note.onclick = () => {
+      window.focus();
+      note.close();
+    };
+  };
+  if (Notification.permission === 'granted') show();
 }
 
 function listenForUnlock() {
@@ -49,26 +123,131 @@ function listenForUnlock() {
   listening = true;
   const unlock = () => {
     const ctx = webContext();
-    if (ctx && ctx.state === 'suspended') {
+    if (ctx && ctx.state !== 'running') {
       const pending = ctx.resume();
       if (pending && typeof pending.catch === 'function') pending.catch(() => {});
     }
+    const audio = htmlChime();
+    if (audio && audio.paused) audio.load();
   };
   window.addEventListener('pointerdown', unlock, { passive: true });
   window.addEventListener('keydown', unlock);
+  document.addEventListener('visibilitychange', unlock);
+}
+
+function appIsActive() {
+  return AppState.currentState === 'active';
+}
+
+function notifications() {
+  if (Platform.OS === 'web') return null;
+  try {
+    return require('expo-notifications');
+  } catch (error) {
+    return null;
+  }
+}
+
+function installNotificationHandler() {
+  const Notifications = notifications();
+  if (!Notifications || typeof Notifications.setNotificationHandler !== 'function') return;
+  Notifications.setNotificationHandler({
+    handleNotification: async () => {
+      const inFront = appIsActive();
+      return {
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+        shouldShowBanner: !inFront,
+        shouldShowList: !inFront,
+      };
+    },
+  });
+}
+
+function ensureNativeAlerts() {
+  if (Platform.OS === 'web') return Promise.resolve(false);
+  if (alertsReady) return alertsReady;
+  alertsReady = (async () => {
+    const Notifications = notifications();
+    if (!Notifications) return false;
+    if (Platform.OS === 'android') {
+      const channel = {
+        name: 'New tickets',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: CHIME_SOUND,
+        vibrationPattern: [0, 180, 80, 180],
+        enableVibrate: true,
+      };
+      try {
+        await Notifications.setNotificationChannelAsync(TICKET_CHANNEL, {
+          ...channel,
+          audioAttributes: {
+            usage: Notifications.AndroidAudioUsage.ALARM,
+            contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+            flags: { enforceAudibility: true, requestHardwareAudioVideoSynchronization: false },
+          },
+        });
+      } catch (error) {
+        await Notifications.setNotificationChannelAsync(TICKET_CHANNEL, channel);
+      }
+    }
+    const current = await Notifications.getPermissionsAsync();
+    if (current.status !== 'granted') {
+      await Notifications.requestPermissionsAsync({
+        ios: { allowAlert: true, allowBadge: false, allowSound: true },
+      });
+    }
+    return true;
+  })().catch(() => {
+    alertsReady = null;
+    return false;
+  });
+  return alertsReady;
+}
+
+async function presentNativeAlert(titles) {
+  const ready = await ensureNativeAlerts();
+  const Notifications = notifications();
+  if (!ready || !Notifications) return;
+  const list = titles.length ? titles : ['New ticket'];
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: list.length > 1 ? `${list.length} new tickets` : 'New ticket',
+      body: list.slice(0, 4).join('\n'),
+      sound: CHIME_SOUND,
+    },
+    trigger: Platform.OS === 'android' ? { channelId: TICKET_CHANNEL } : null,
+  });
 }
 
 function loadNativePlayer() {
   if (nativePlayer) return Promise.resolve(nativePlayer);
   if (!nativeLoading) {
     nativeLoading = (async () => {
-      const { createAudioPlayer, setAudioModeAsync } = require('expo-audio');
-      await setAudioModeAsync({
+      const { createAudioPlayer, preload, setAudioModeAsync } = require('expo-audio');
+      const source = chimeAsset || require('../assets/chime.wav');
+      const mode = {
         playsInSilentMode: true,
-        interruptionMode: 'mixWithOthers',
-        shouldPlayInBackground: false,
-      });
-      nativePlayer = createAudioPlayer(require('../assets/chime.wav'));
+        interruptionMode: 'duckOthers',
+        shouldPlayInBackground: true,
+      };
+      try {
+        await setAudioModeAsync(mode);
+      } catch (error) {
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          interruptionMode: 'duckOthers',
+        });
+      }
+      if (typeof preload === 'function') {
+        try {
+          await preload(source);
+        } catch (error) {
+          // Playback can load the file itself when preload is unavailable.
+        }
+      }
+      nativePlayer = createAudioPlayer(source);
+      nativePlayer.volume = 1;
       return nativePlayer;
     })();
   }
@@ -76,35 +255,79 @@ function loadNativePlayer() {
 }
 
 async function playNativeChime() {
-  const player = await loadNativePlayer();
-  const start = Date.now();
-  while (player && !player.isLoaded && Date.now() - start < 1500) {
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  if (!player) return;
   try {
-    await player.seekTo(0);
+    const player = await loadNativePlayer();
+    const start = Date.now();
+    while (player && !player.isLoaded && Date.now() - start < 1500) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    if (!player) {
+      await presentNativeAlert([]);
+      return;
+    }
+    player.volume = 1;
+    if (player.playing) player.pause();
+    try {
+      await player.seekTo(0);
+    } catch (error) {
+      // Playback can start at the beginning when the file is still opening.
+    }
+    player.play();
   } catch (error) {
-    // Playback can start at the beginning when the file is still opening.
+    await presentNativeAlert([]);
   }
-  player.play();
 }
 
 function prepareChime() {
   if (Platform.OS === 'web') {
     listenForUnlock();
     webContext();
+    htmlChime();
     return;
   }
   loadNativePlayer().catch(() => {});
+  ensureNativeAlerts();
+}
+
+function armChime() {
+  prepareChime();
+  if (Platform.OS !== 'web') return;
+  if (electronBridge()) return;
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    const pending = Notification.requestPermission();
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  }
 }
 
 function playChime() {
-  if (Platform.OS === 'web') {
-    playWebChime();
+  const bridge = electronBridge();
+  if (bridge && typeof bridge.playChime === 'function') {
+    Promise.resolve(bridge.playChime()).catch(() => playHtmlChime() || playWebTone());
     return;
   }
+  if (Platform.OS === 'web') {
+    if (!playHtmlChime()) playWebTone();
+    return;
+  }
+  if (!appIsActive()) return;
   playNativeChime().catch(() => {});
 }
 
-module.exports = { playChime, prepareChime };
+function notifyNewTickets(titles) {
+  const list = (titles || []).map((title) => String(title || '').trim()).filter(Boolean);
+  const bridge = electronBridge();
+  if (bridge && typeof bridge.notifyTickets === 'function') {
+    Promise.resolve(bridge.notifyTickets(list)).catch(() => notifyWeb(list));
+    return;
+  }
+  if (Platform.OS === 'web') {
+    notifyWeb(list);
+    return;
+  }
+  if (appIsActive()) return;
+  presentNativeAlert(list).catch(() => {});
+}
+
+installNotificationHandler();
+
+module.exports = { playChime, prepareChime, armChime, notifyNewTickets };

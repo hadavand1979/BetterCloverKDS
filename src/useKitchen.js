@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Vibration } from 'react-native';
+import { AppState, Platform, Vibration } from 'react-native';
 import { loadBumps, saveBumps } from './storage';
 
 const { createDemoOrders, DEMO_LABELS } = require('./demo');
 const { fetchOrders, fetchKitchenEvents, fetchMerchantName, fetchPrinterLabels, environmentFor, describeNetworkError } = require('./clover');
 const { reconcileBumps, freezeClosedTimes, collectLabels, applyKitchenStatus, orderRevision, orderLookbackHours, arrivedTicketIds } = require('./tally');
-const { playChime, prepareChime } = require('./chime');
+const { playChime, prepareChime, notifyNewTickets } = require('./chime');
 
 function mergeLabels(catalog, orders) {
   return [...new Set([...(catalog || []), ...collectLabels(orders)])].sort((a, b) => a.localeCompare(b));
@@ -151,9 +151,13 @@ export function useKitchen(settings) {
     }
     tick();
     const id = setInterval(tick, 8000);
+    const appState = Platform.OS === 'web' ? null : AppState.addEventListener('change', (state) => {
+      if (state === 'active') tick();
+    });
     return () => {
       stopped = true;
       clearInterval(id);
+      if (appState) appState.remove();
     };
   }, [settings.mode, settings.environment, settings.merchantId, settings.accessToken, settings.serverUrl, settings.pin, settings.lookbackHours, settings.closedWindow]);
 
@@ -190,7 +194,13 @@ export function useKitchen(settings) {
     const fresh = arrivedTicketIds(seenRef.current, orders, bumps, settings, true);
     if (!fresh.length) return;
     if (settings.haptics) pulse([0, 70, 50, 70]);
-    if (settings.chime) playChime();
+    if (settings.chime) {
+      playChime();
+      notifyNewTickets(fresh.map((id) => {
+        const order = orders.find((item) => item.id === id);
+        return (order && (order.title || order.name)) || 'New ticket';
+      }));
+    }
   }, [orders, bumps, loading, settings]);
 
   async function bump(ticket) {

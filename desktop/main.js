@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Notification, globalShortcut, ipcMain, powerSaveBlocker } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -15,7 +15,9 @@ let staticServer = null;
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling');
 app.commandLine.appendSwitch('touch-events', 'enabled');
+if (process.platform === 'win32') app.setAppUserModelId('com.betterclover.kds');
 
 function distDirectory() {
   const packaged = path.join(process.resourcesPath, 'dist');
@@ -104,6 +106,73 @@ async function ensureKitchenServer() {
   });
 }
 
+function chimeFile() {
+  const candidates = [
+    path.join(__dirname, '..', 'assets', 'chime.wav'),
+    path.join(process.resourcesPath, 'chime.wav'),
+  ];
+  return candidates.find((file) => fs.existsSync(file)) || '';
+}
+
+function playWith(players, index) {
+  if (index >= players.length) return;
+  const [command, args] = players[index];
+  let movedOn = false;
+  const next = () => {
+    if (movedOn) return;
+    movedOn = true;
+    playWith(players, index + 1);
+  };
+  const child = spawn(command, args, { stdio: 'ignore', windowsHide: true });
+  child.on('error', next);
+  child.on('exit', (code) => {
+    if (code) next();
+  });
+}
+
+function playSystemChime() {
+  const file = chimeFile();
+  if (!file) return;
+  if (process.platform === 'darwin') {
+    playWith([['afplay', [file]]], 0);
+    return;
+  }
+  if (process.platform === 'win32') {
+    const quoted = file.replace(/'/g, "''");
+    playWith([['powershell.exe', ['-NoProfile', '-Command', `(New-Object Media.SoundPlayer '${quoted}').PlaySync()`]]], 0);
+    return;
+  }
+  playWith([
+    ['paplay', [file]],
+    ['pw-play', [file]],
+    ['aplay', ['-q', file]],
+  ], 0);
+}
+
+function windowInFront() {
+  const win = BrowserWindow.getAllWindows()[0];
+  return Boolean(win && win.isVisible() && !win.isMinimized() && win.isFocused());
+}
+
+function showTicketAlert(titles) {
+  if (windowInFront()) return;
+  const list = Array.isArray(titles) ? titles.map((item) => String(item || '').trim()).filter(Boolean) : [];
+  const body = list.length ? list.slice(0, 4).join('\n') : 'A new ticket is on the board.';
+  const title = list.length > 1 ? `${list.length} new tickets` : 'New ticket';
+  if (Notification.isSupported()) {
+    const note = new Notification({ title, body, silent: true });
+    note.on('click', () => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    });
+    note.show();
+  }
+  if (process.platform === 'darwin' && app.dock) app.dock.bounce('informational');
+}
+
 function hideCursorWhenIdle(win) {
   win.webContents.executeJavaScript(`
     (() => {
@@ -138,9 +207,11 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: false,
+      backgroundThrottling: false,
     },
   });
 
+  win.webContents.setBackgroundThrottling(false);
   win.once('ready-to-show', () => win.show());
   win.webContents.on('dom-ready', () => {
     if (kiosk) hideCursorWhenIdle(win);
@@ -163,6 +234,14 @@ async function createWindow() {
   const { port } = staticServer.address();
   await win.loadURL(`http://127.0.0.1:${port}`);
 }
+
+ipcMain.handle('kds-chime', () => {
+  playSystemChime();
+});
+
+ipcMain.handle('kds-notify', (_event, titles) => {
+  showTicketAlert(titles);
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

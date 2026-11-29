@@ -18,7 +18,7 @@ const { installedAppVersion } = require('../appVersion');
 const { ENVIRONMENTS, testClover, describeNetworkError } = require('../clover');
 const { testServer, loginServer } = require('../serverClient');
 const { colors } = require('../theme');
-const { playChime } = require('../chime');
+const { playChime, armChime } = require('../chime');
 
 const MODES = [
   { id: 'demo', label: 'Sample tickets' },
@@ -264,14 +264,17 @@ export function Settings({ visible, settings, labels = [], onClose, onSave, onRe
             </Text>
             <Toggle label="Include items under the main item" value={draft.includeModifiers} onValueChange={(value) => update('includeModifiers', value)} />
             <Text style={styles.help}>
-              The chime plays on this screen when a new ticket appears. A ticket with no items for the labels selected above stays quiet. Save after turning it on.
+              The chime plays when a new ticket appears, including when this screen is behind another app. On iPhone and Android, allow notifications so the same chime can sound while the app is not in front. A ticket with no items for the labels selected above stays quiet. Save after turning it on.
             </Text>
             <Toggle
               label="Chime when a new ticket arrives"
               value={Boolean(draft.chime)}
               onValueChange={(value) => {
                 update('chime', value);
-                if (value) playChime();
+                if (value) {
+                  armChime();
+                  playChime();
+                }
               }}
             />
             <Toggle label="Vibrate when a new ticket arrives" value={draft.haptics} onValueChange={(value) => update('haptics', value)} />
