@@ -154,9 +154,17 @@ function groupLines(lines) {
 
 function serviceTone(label) {
   const value = canonical(label).toLowerCase();
-  if (value.includes('deliv')) return 'delivery';
+  if (value.includes('deliv') || value.includes('doordash') || value.includes('door dash') || value.includes('ubereats') || value.includes('uber eats') || value.includes('grubhub')) return 'delivery';
   if (value.includes('pick')) return 'pickup';
-  if (value.includes('go') || value.includes('take')) return 'togo';
+  if (value.includes('go') || value.includes('take') || value.includes('carry')) return 'togo';
+  return 'here';
+}
+
+function orderTone(order) {
+  const tone = (order && order.serviceTone) || serviceTone(order && order.orderType);
+  if (tone !== 'here') return tone;
+  const title = canonical(order && order.title).toLowerCase();
+  if (title.includes('doordash') || title.includes('door dash') || title.includes('ubereats') || title.includes('uber eats') || title.includes('grubhub')) return 'delivery';
   return 'here';
 }
 
@@ -215,10 +223,39 @@ function lineKitchenTime(line, order) {
   return opened;
 }
 
+function lineFinishedBefore(order, line, before) {
+  const sent = lineKitchenTime(line, order);
+  const refiredAt = Number(order.kdsRefiredAt) || 0;
+  if (refiredAt && sent && sent <= refiredAt && refiredAt < before) return true;
+  const entry = order.kdsStatus && line.id ? order.kdsStatus[String(line.id)] : null;
+  if (statusName(entry) === 'ready') {
+    const at = Number(entry.at) || 0;
+    return at === 0 || at <= before;
+  }
+  const completedAt = Number(order.kdsCompletedAt) || 0;
+  if (completedAt && completedAt < before && sent && sent <= completedAt + 1500) return true;
+  return false;
+}
+
 function kitchenTime(order, lines) {
-  const times = (lines || []).map((line) => lineKitchenTime(line, order)).filter((time) => time > 0);
-  if (times.length) return Math.min(...times);
-  return Number(order.createdTime) || 0;
+  const stamped = (lines || [])
+    .map((line) => ({ line, time: lineKitchenTime(line, order) }))
+    .filter((item) => item.time > 0)
+    .sort((a, b) => a.time - b.time);
+  if (!stamped.length) return Number(order.createdTime) || 0;
+  let start = stamped[0].time;
+  for (let index = 1; index < stamped.length; index += 1) {
+    const sentAt = stamped[index].time;
+    const earlier = [];
+    const sameWave = [];
+    stamped.slice(0, index).forEach((item) => {
+      if (item.time + 1500 < sentAt) earlier.push(item);
+      else sameWave.push(item);
+    });
+    if (!earlier.length || sameWave.length) continue;
+    if (earlier.every((item) => lineFinishedBefore(order, item.line, sentAt))) start = sentAt;
+  }
+  return start;
 }
 
 function prepareTicket(order, settings = {}) {
@@ -229,7 +266,7 @@ function prepareTicket(order, settings = {}) {
     id: order.id,
     title: order.title,
     orderType: order.orderType || '',
-    serviceTone: order.serviceTone || serviceTone(order.orderType),
+    serviceTone: orderTone(order),
     serverName: order.serverName || '',
     note: order.note || '',
     createdTime: kitchenTime(order, lines),
@@ -394,10 +431,14 @@ function reconcileBumps(orders, bumps) {
       }
     }
     if (mark.status === 'bumped' && mark.revision && mark.revision !== orderRevision(order)) {
-      mark = mark.done && Object.keys(mark.done).length ? { done: mark.done } : null;
+      const refiredAt = Number(mark.closedAt || mark.at) || 0;
+      const done = mark.done && Object.keys(mark.done).length ? mark.done : null;
+      mark = {};
+      if (done) mark.done = done;
+      if (refiredAt) mark.refiredAt = refiredAt;
       changed = true;
     }
-    if (!mark || (!mark.status && !(mark.done && Object.keys(mark.done).length) && !mark.closedAt)) {
+    if (!mark || (!mark.status && !(mark.done && Object.keys(mark.done).length) && !mark.closedAt && !mark.refiredAt)) {
       delete next[order.id];
       changed = true;
       return;
@@ -477,10 +518,13 @@ function boardTickets(orders, bumps, settings = {}, now = Date.now()) {
     const mark = bumps[order.id];
     const bumped = Boolean(mark && mark.status === 'bumped');
     const registerClosed = String(order.state || 'open') === 'locked';
-    const kitchenDone = order.kdsStatus ? stationDone(order, settings) : Boolean(order.kitchenDone);
+    const paidHere = registerClosed && orderTone(order) === 'here';
+    const refiredAt = Number(mark && mark.refiredAt) || 0;
+    const timed = refiredAt ? { ...order, kdsRefiredAt: refiredAt } : order;
+    const kitchenDone = timed.kdsStatus ? stationDone(timed, settings) : Boolean(timed.kitchenDone);
     const reopened = Boolean(mark && (mark.status === 'reopened' || mark.reopened));
-    const inClosed = bumped || ((registerClosed || kitchenDone) && !reopened);
-    const ticket = withDone(prepareTicket(order, inClosed ? { ...settings, stationFilter: '' } : settings), order, mark, settings);
+    const inClosed = bumped || ((paidHere || kitchenDone) && !reopened);
+    const ticket = withDone(prepareTicket(timed, inClosed ? { ...settings, stationFilter: '' } : settings), timed, mark, settings);
     if (inClosed) {
       closed.push({ ...ticket, bumped, registerClosed, kitchenDone, closedAt: closeTime(order, mark, settings) });
       return;

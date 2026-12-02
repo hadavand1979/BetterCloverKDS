@@ -264,7 +264,7 @@ export function Settings({ visible, settings, labels = [], onClose, onSave, onRe
             </Text>
             <Toggle label="Include items under the main item" value={draft.includeModifiers} onValueChange={(value) => update('includeModifiers', value)} />
             <Text style={styles.help}>
-              The chime plays when a new ticket appears, including when this screen is behind another app. On iPhone and Android, allow notifications so the same chime can sound while the app is not in front. A ticket with no items for the labels selected above stays quiet. Save after turning it on.
+              The chime plays when a new ticket appears, including when this screen is behind another app. iPhone and Android ask for notification permission when the kitchen screen is open. Allow it so the chime can sound while the app is not in front. A ticket with no items for the labels selected above stays quiet. Save after turning it on.
             </Text>
             <Toggle
               label="Chime when a new ticket arrives"

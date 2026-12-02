@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Platform,
   Pressable,
   ScrollView,
@@ -17,6 +18,7 @@ import { Summary } from './src/components/Summary';
 import { Settings } from './src/components/Settings';
 import { Ticket } from './src/components/Ticket';
 import { loadSettings, saveSettings } from './src/storage';
+const { requestChimePermission } = require('./src/chime');
 import { useKitchen } from './src/useKitchen';
 
 const { boardTickets, settingsForBoard, tallyLines } = require('./src/tally');
@@ -65,6 +67,14 @@ function Kitchen({ settings, setSettings }) {
   const kitchen = useKitchen(settings);
   const [now, setNow] = useState(Date.now());
   const [showSettings, setShowSettings] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || showSettings) return undefined;
+    const timer = setTimeout(() => {
+      if (AppState.currentState === 'active') requestChimePermission();
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [showSettings]);
   const [showClosed, setShowClosed] = useState(false);
   const [pickedIds, setPickedIds] = useState(null);
   const [selectedClosedId, setSelectedClosedId] = useState(null);

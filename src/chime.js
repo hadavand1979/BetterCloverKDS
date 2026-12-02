@@ -192,7 +192,9 @@ function ensureNativeAlerts() {
       }
     }
     const current = await Notifications.getPermissionsAsync();
-    if (current.status !== 'granted') {
+    const iosStatus = current.ios && current.ios.status;
+    const undecided = current.status === 'undetermined' || iosStatus === 0 || iosStatus === 'notDetermined';
+    if (current.status !== 'granted' && undecided) {
       await Notifications.requestPermissionsAsync({
         ios: { allowAlert: true, allowBadge: false, allowSound: true },
       });
@@ -286,12 +288,14 @@ function prepareChime() {
     return;
   }
   loadNativePlayer().catch(() => {});
-  ensureNativeAlerts();
 }
 
 function armChime() {
+  if (Platform.OS !== 'web') {
+    loadNativePlayer().catch(() => {});
+    return;
+  }
   prepareChime();
-  if (Platform.OS !== 'web') return;
   if (electronBridge()) return;
   if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
     const pending = Notification.requestPermission();
@@ -330,4 +334,10 @@ function notifyNewTickets(titles) {
 
 installNotificationHandler();
 
-module.exports = { playChime, prepareChime, armChime, notifyNewTickets };
+function requestChimePermission() {
+  if (Platform.OS === 'web') return Promise.resolve(false);
+  alertsReady = null;
+  return ensureNativeAlerts();
+}
+
+module.exports = { playChime, prepareChime, armChime, notifyNewTickets, requestChimePermission };
