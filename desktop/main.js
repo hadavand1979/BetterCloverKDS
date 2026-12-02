@@ -12,6 +12,7 @@ let sleepBlocker = null;
 let kitchenServer = null;
 let staticServer = null;
 
+app.commandLine.appendSwitch('disable-http-cache');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -60,7 +61,10 @@ function startStaticServer(root) {
       }
       fs.readFile(file, (error, data) => {
         if (!error) {
-          res.writeHead(200, { 'Content-Type': contentType(file) });
+          res.writeHead(200, {
+            'Content-Type': contentType(file),
+            'Cache-Control': 'no-store',
+          });
           res.end(data);
           return;
         }
@@ -75,7 +79,10 @@ function startStaticServer(root) {
             res.end('Better Clover KDS web build was not found.');
             return;
           }
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
           res.end(html);
         });
       });
@@ -232,6 +239,7 @@ async function createWindow() {
 
   staticServer = await startStaticServer(root);
   const { port } = staticServer.address();
+  await win.webContents.session.clearCache();
   await win.loadURL(`http://127.0.0.1:${port}`);
 }
 
